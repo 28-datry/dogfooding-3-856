@@ -1,0 +1,92 @@
+pipeline {
+    agent any
+
+    tools {
+        jdk 'jdk-17'
+        maven 'maven-3.9'
+    }
+
+    environment {
+        JAVA_HOME = "${tool 'jdk-17'}"
+        PATH = "${JAVA_HOME}/bin:${PATH}"
+        MAVEN_OPTS = '-Xmx1024m -XX:MaxPermSize=256m'
+    }
+
+    stages {
+        stage('SCM 拉取代码') {
+            steps {
+                script {
+                    echo "开始从 Git 仓库拉取代码..."
+                    checkout scm
+                    echo "代码拉取完成，分支: ${env.BRANCH_NAME}"
+                    sh 'git log --oneline -5'
+                }
+            }
+            post {
+                success {
+                    echo '代码拉取成功！'
+                }
+                failure {
+                    echo '代码拉取失败，请检查仓库配置！'
+                }
+            }
+        }
+
+        stage('代码编译') {
+            steps {
+                script {
+                    echo "开始使用 Maven 编译代码..."
+                    sh 'mvn clean compile -DskipTests'
+                    echo '编译完成！'
+                }
+            }
+            post {
+                success {
+                    echo '代码编译成功！'
+                }
+                failure {
+                    echo '代码编译失败，请检查源代码！'
+                }
+            }
+        }
+
+        stage('单元测试') {
+            steps {
+                script {
+                    echo "开始执行单元测试..."
+                    sh 'mvn test'
+                    echo '单元测试执行完成！'
+                }
+            }
+            post {
+                always {
+                    script {
+                        echo "正在收集测试报告..."
+                        junit '**/target/surefire-reports/*.xml'
+                    }
+                }
+                success {
+                    echo '所有单元测试通过！'
+                }
+                failure {
+                    echo '存在单元测试失败，请检查测试代码！'
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                echo "Pipeline 执行结束，状态: ${currentBuild.currentResult}"
+                cleanWs()
+            }
+        }
+        success {
+            echo 'CI/CD 流程执行成功！构建可以进入下一阶段。'
+        }
+        failure {
+            echo 'CI/CD 流程执行失败，请检查错误日志！'
+        }
+    }
+}
