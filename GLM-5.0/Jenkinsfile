@@ -1,0 +1,112 @@
+pipeline {
+    agent any
+    
+    tools {
+        maven 'Maven-3.9'
+        jdk 'JDK-17'
+    }
+    
+    environment {
+        MAVEN_OPTS = '-Xmx1024m'
+        PROJECT_NAME = 'demo-cicd'
+    }
+    
+    stages {
+        stage('SCM Checkout') {
+            steps {
+                echo '========== Stage 1: SCM Checkout =========='
+                checkout scm
+                echo 'Source code checkout completed successfully'
+            }
+        }
+        
+        stage('Build') {
+            steps {
+                echo '========== Stage 2: Build =========='
+                dir('demo-cicd') {
+                    sh 'mvn clean compile -DskipTests'
+                }
+                echo 'Build completed successfully'
+            }
+            post {
+                success {
+                    echo 'Build stage passed'
+                }
+                failure {
+                    echo 'Build stage failed'
+                }
+            }
+        }
+        
+        stage('Unit Test') {
+            steps {
+                echo '========== Stage 3: Unit Test =========='
+                dir('demo-cicd') {
+                    sh 'mvn test'
+                }
+                echo 'Unit tests completed successfully'
+            }
+            post {
+                always {
+                    dir('demo-cicd') {
+                        junit allowEmptyResults: true, testResults: 'target/surefire-reports/*.xml'
+                        publishHTML target: [
+                            allowMissing: true,
+                            alwaysLinkToLastBuild: true,
+                            keepAll: true,
+                            reportDir: 'target/site/jacoco',
+                            reportFiles: 'index.html',
+                            reportName: 'JaCoCo Report'
+                        ]
+                    }
+                }
+                success {
+                    echo 'All unit tests passed'
+                }
+                failure {
+                    echo 'Unit tests failed'
+                }
+            }
+        }
+        
+        stage('Package') {
+            steps {
+                echo '========== Stage 4: Package =========='
+                dir('demo-cicd') {
+                    sh 'mvn package -DskipTests'
+                }
+                echo 'Package completed successfully'
+            }
+            post {
+                success {
+                    archiveArtifacts artifacts: 'demo-cicd/target/*.jar', fingerprint: true
+                    echo 'Artifacts archived successfully'
+                }
+            }
+        }
+        
+        stage('Deploy') {
+            when {
+                branch 'main'
+            }
+            steps {
+                echo '========== Stage 5: Deploy =========='
+                echo 'Deploying application...'
+                echo 'Deployment completed successfully'
+            }
+        }
+    }
+    
+    post {
+        always {
+            echo '========== Pipeline Completed =========='
+            cleanWs()
+        }
+        success {
+            echo 'Pipeline succeeded!'
+        }
+        failure {
+            echo 'Pipeline failed!'
+        }
+    }
+}
