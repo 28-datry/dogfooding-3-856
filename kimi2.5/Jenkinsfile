@@ -1,0 +1,414 @@
+pipeline {
+    agent any
+
+    environment {
+        // 定义环境变量
+        MAVEN_OPTS = '-Xmx1024m -Dfile.encoding=UTF-8'
+        JAVA_HOME = tool 'JDK17'
+        MAVEN_HOME = tool 'Maven-3.9.x'
+        PATH = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${env.PATH}"
+
+        // 项目配置
+        PROJECT_NAME = 'springboot-crud-demo'
+        PROJECT_VERSION = readMavenPom().getVersion()
+        ARTIFACT_NAME = "${PROJECT_NAME}-${PROJECT_VERSION}.jar"
+
+        // 部署配置（可根据实际情况修改）
+        DEPLOY_DIR = '/opt/apps'
+        BACKUP_DIR = '/opt/backup'
+    }
+
+    options {
+        // 构建超时时间
+        timeout(time: 30, unit: 'MINUTES')
+        // 禁止并发构建
+        disableConcurrentBuilds()
+        // 保留构建历史
+        buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '5'))
+        // 添加时间戳到控制台输出
+        timestamps()
+    }
+
+    triggers {
+        // 定时触发（可选）：每天凌晨2点自动构建
+        // cron('H 2 * * *')
+
+        // Webhook 触发（推荐）：代码提交时自动触发
+        // 需要在 Jenkins 中配置 Git webhook
+    }
+
+    stages {
+        // ============================================
+        // Stage 1: SCM 拉取代码
+        // ============================================
+        stage('SCM Checkout') {
+            steps {
+                script {
+                    echo "========================================"
+                    echo "Stage: SCM Checkout - 拉取代码"
+                    echo "========================================"
+                    echo "Build Number: ${env.BUILD_NUMBER}"
+                    echo "Job Name: ${env.JOB_NAME}"
+                    echo "Branch: ${env.BRANCH_NAME ?: 'master'}"
+                }
+
+                // 清理工作空间
+                cleanWs(
+                    deleteDirs: true,
+                    notFailBuild: true
+                )
+
+                // 拉取代码
+                checkout scm
+
+                // 显示提交信息
+                script {
+                    def commitId = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                    def commitMsg = sh(script: 'git log -1 --pretty=%B', returnStdout: true).trim()
+                    def commitAuthor = sh(script: 'git log -1 --pretty=%an', returnStdout: true).trim()
+
+                    echo "Git Commit ID: ${commitId}"
+                    echo "Git Commit Author: ${commitAuthor}"
+                    echo "Git Commit Message: ${commitMsg}"
+
+                    // 设置构建描述
+                    currentBuild.description = "Commit: ${commitId} by ${commitAuthor}"
+                }
+            }
+        }
+
+        // ============================================
+        // Stage 2: 代码编译
+        // ============================================
+        stage('Build') {
+            steps {
+                script {
+                    echo "========================================"
+                    echo "Stage: Build - 代码编译"
+                    echo "========================================"
+
+                    // 检查 Java 版本
+                    sh 'java -version'
+
+                    // 检查 Maven 版本
+                    sh 'mvn -version'
+
+                    // Maven 编译
+                    sh '''
+                        mvn clean compile \
+                            -DskipTests \
+                            -Dmaven.test.skip=true \
+                            --batch-mode \
+                            --errors \
+                            --fail-at-end
+                    '''
+                }
+            }
+
+            post {
+                failure {
+                    script {
+                        echo "编译失败！请检查代码错误。"
+                    }
+                }
+            }
+        }
+
+        // ============================================
+        // Stage 3: 单元测试
+        // ============================================
+        stage('Unit Test') {
+            steps {
+                script {
+                    echo "========================================"
+                    echo "Stage: Unit Test - 单元测试"
+                    echo "========================================"
+
+                    // 执行单元测试
+                    sh '''
+                        mvn test \
+                            --batch-mode \
+                            --errors \
+                            --fail-at-end
+                    '''
+                }
+            }
+
+            post {
+                always {
+                    // 发布 JUnit 测试报告
+                    junit(
+                        testResults: '**/target/surefire-reports/*.xml',
+                        allowEmptyResults: false,
+                        skipMarkingBuildUnstable: false,
+                        skipPublishingChecks: false
+                    )
+
+                    // 发布 JaCoCo 代码覆盖率报告
+                    jacoco(
+                        execPattern: '**/target/jacoco.exec',
+                        classPattern: '**/target/classes',
+                        sourcePattern: '**/src/main/java',
+                        exclusionPattern: '**/target/**/test/**',
+                        minimumLineCoverage: '60',
+                        minimumBranchCoverage: '50',
+                        minimumMethodCoverage: '60',
+                        minimumClassCoverage: '60',
+                        changeBuildStatus: true
+                    )
+                }
+
+                success {
+                    script {
+                        echo "单元测试通过！"
+                    }
+                }
+
+                failure {
+                    script {
+                        echo "单元测试失败！请检查测试用例。"
+                    }
+                }
+            }
+        }
+
+        // ============================================
+        // Stage 4: 代码质量检查 (可选)
+        // ============================================
+        stage('Code Quality') {
+            when {
+                anyOf {
+                    branch 'master'
+                    branch 'develop'
+                    branch 'release/*'
+                }
+            }
+
+            steps {
+                script {
+                    echo "========================================"
+                    echo "Stage: Code Quality - 代码质量检查"
+                    echo "========================================"
+
+                    // 执行代码检查
+                    sh '''
+                        mvn verify \
+                            -DskipTests \
+                            --batch-mode \
+                            --errors
+                    '''
+                }
+            }
+        }
+
+        // ============================================
+        // Stage 5: 打包
+        // ============================================
+        stage('Package') {
+            steps {
+                script {
+                    echo "========================================"
+                    echo "Stage: Package - 打包"
+                    echo "========================================"
+
+                    // Maven 打包
+                    sh '''
+                        mvn package \
+                            -DskipTests \
+                            --batch-mode \
+                            --errors
+                    '''
+
+                    // 显示打包结果
+                    sh "ls -lh target/*.jar"
+
+                    // 归档构建产物
+                    archiveArtifacts(
+                        artifacts: 'target/*.jar',
+                        fingerprint: true,
+                        onlyIfSuccessful: true
+                    )
+                }
+            }
+        }
+
+        // ============================================
+        // Stage 6: 部署到测试环境 (可选)
+        // ============================================
+        stage('Deploy to Test') {
+            when {
+                anyOf {
+                    branch 'develop'
+                    branch 'feature/*'
+                }
+            }
+
+            steps {
+                script {
+                    echo "========================================"
+                    echo "Stage: Deploy to Test - 部署到测试环境"
+                    echo "========================================"
+
+                    // 这里可以添加部署到测试环境的脚本
+                    // 例如：使用 SSH 部署到远程服务器
+                    // 或使用 Docker 部署
+                    echo "部署到测试环境..."
+
+                    // 示例：复制 jar 包到测试服务器
+                    // sshPublisher(
+                    //     publishers: [
+                    //         sshPublisherDesc(
+                    //             configName: 'test-server',
+                    //             transfers: [
+                    //                 sshTransfer(
+                    //                     sourceFiles: "target/${ARTIFACT_NAME}",
+                    //                     removePrefix: 'target',
+                    //                     remoteDirectory: '/apps/test',
+                    //                     execCommand: '''
+                    //                         cd /apps/test &&
+                    //                         ./restart.sh
+                    //                     '''
+                    //                 )
+                    //             ]
+                    //         )
+                    //     ]
+                    // )
+                }
+            }
+        }
+
+        // ============================================
+        // Stage 7: 部署到生产环境 (可选，需要审批)
+        // ============================================
+        stage('Deploy to Production') {
+            when {
+                branch 'master'
+            }
+
+            steps {
+                script {
+                    echo "========================================"
+                    echo "Stage: Deploy to Production - 部署到生产环境"
+                    echo "========================================"
+
+                    // 等待审批
+                    timeout(time: 24, unit: 'HOURS') {
+                        input(
+                            message: '是否部署到生产环境？',
+                            ok: '确认部署',
+                            submitter: 'admin,deployer',
+                            parameters: [
+                                choice(
+                                    name: 'DEPLOY_ENV',
+                                    choices: ['production', 'staging'],
+                                    description: '选择部署环境'
+                                ),
+                                text(
+                                    name: 'DEPLOY_REASON',
+                                    defaultValue: '',
+                                    description: '部署原因（必填）'
+                                )
+                            ]
+                        )
+                    }
+
+                    echo "开始部署到生产环境..."
+
+                    // 备份现有版本
+                    // sh '''
+                    //     if [ -f "${DEPLOY_DIR}/${ARTIFACT_NAME}" ]; then
+                    //         cp "${DEPLOY_DIR}/${ARTIFACT_NAME}" "${BACKUP_DIR}/${PROJECT_NAME}-$(date +%Y%m%d%H%M%S).jar.bak"
+                    //     fi
+                    // '''
+
+                    // 部署新版本
+                    // sh '''
+                    //     cp "target/${ARTIFACT_NAME}" "${DEPLOY_DIR}/"
+                    //     cd "${DEPLOY_DIR}" && ./restart.sh
+                    // '''
+                }
+            }
+        }
+    }
+
+    // ============================================
+    // Post 构建动作
+    // ============================================
+    post {
+        always {
+            script {
+                echo "========================================"
+                echo "Post Build Actions - 构建后动作"
+                echo "========================================"
+
+                // 清理工作空间（保留必要文件）
+                cleanWs(
+                    deleteDirs: true,
+                    notFailBuild: true,
+                    patterns: [
+                        [pattern: 'target/**', type: 'EXCLUDE'],
+                        [pattern: '**/surefire-reports/**', type: 'EXCLUDE']
+                    ]
+                )
+            }
+        }
+
+        success {
+            script {
+                echo "构建成功！"
+
+                // 发送成功通知（可选）
+                // 可以集成邮件、钉钉、企业微信、Slack 等通知
+
+                // 邮件通知示例
+                // emailext(
+                //     subject: "构建成功: ${env.JOB_NAME} - ${env.BUILD_NUMBER}",
+                //     body: """
+                //         构建成功!
+                //
+                //         项目: ${env.JOB_NAME}
+                //         构建号: ${env.BUILD_NUMBER}
+                //         构建URL: ${env.BUILD_URL}
+                //
+                //         构建产物: ${ARTIFACT_NAME}
+                //     """,
+                //     to: "${env.CHANGE_AUTHOR_EMAIL ?: 'team@example.com'}"
+                // )
+            }
+        }
+
+        failure {
+            script {
+                echo "构建失败！"
+
+                // 发送失败通知
+                // emailext(
+                //     subject: "构建失败: ${env.JOB_NAME} - ${env.BUILD_NUMBER}",
+                //     body: """
+                //         构建失败!
+                //
+                //         项目: ${env.JOB_NAME}
+                //         构建号: ${env.BUILD_NUMBER}
+                //         构建URL: ${env.BUILD_URL}
+                //         控制台输出: ${env.BUILD_URL}console
+                //
+                //         请检查构建日志并修复问题。
+                //     """,
+                //     to: "${env.CHANGE_AUTHOR_EMAIL ?: 'team@example.com'}"
+                // )
+            }
+        }
+
+        unstable {
+            script {
+                echo "构建不稳定（测试失败或覆盖率不达标）"
+            }
+        }
+
+        aborted {
+            script {
+                echo "构建被中止"
+            }
+        }
+    }
+}
